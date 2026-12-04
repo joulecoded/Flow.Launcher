@@ -1,5 +1,7 @@
 ﻿using System;
+using System.IO;
 using System.IO.Pipes;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -10,7 +12,7 @@ namespace Flow.Launcher.Helper
 {
     public interface ISingleInstanceApp
     {
-        void OnSecondAppStarted();
+        void OnSecondAppStarted(string[] args);
     }
 
     /// <summary>
@@ -52,8 +54,11 @@ namespace Flow.Launcher.Helper
         /// Checks if the instance of the application attempting to start is the first instance. 
         /// If not, activates the first instance.
         /// </summary>
+        /// <param name="args">
+        /// Command line arguments for the second instance, passed to the first instance to take appropriate action.
+        /// </param>
         /// <returns>True if this is the first instance of the application.</returns>
-        public static bool InitializeAsFirstInstance()
+        public static bool InitializeAsFirstInstance(string[] args)
         {
             // Build unique application Id and the IPC channel name.
             string applicationIdentifier = InstanceMutexName + Environment.UserName;
@@ -69,7 +74,7 @@ namespace Flow.Launcher.Helper
             }
             else
             {
-                _ = SignalFirstInstanceAsync(channelName);
+                _ = SignalFirstInstanceAsync(channelName, args);
                 return false;
             }
         }
@@ -93,17 +98,32 @@ namespace Flow.Launcher.Helper
         /// <param name="channelName">Application's IPC channel name.</param>
         private static async Task CreateRemoteServiceAsync(string channelName)
         {
-            using NamedPipeServerStream pipeServer = new NamedPipeServerStream(channelName, PipeDirection.In);
             while (true)
             {
-                // Wait for connection to the pipe
-                await pipeServer.WaitForConnectionAsync();
+                using NamedPipeServerStream pipeServer = new NamedPipeServerStream(
+                    channelName,
+                    PipeDirection.In,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
 
-                // Do an asynchronous call to ActivateFirstInstance function
-                Application.Current?.Dispatcher.Invoke(ActivateFirstInstance);
+                try
+                {
+                    // Wait for connection to the pipe
+                    await pipeServer.WaitForConnectionAsync();
 
-                // Disconect client
-                pipeServer.Disconnect();
+                    // Read one line from the pipe.
+                    using var reader = new StreamReader(pipeServer, Encoding.UTF8, false, 1024, leaveOpen: true);
+                    var message = await reader.ReadLineAsync();
+                    var args = message.Split(';');
+
+                    // Do an asynchronous call to ActivateFirstInstance function
+                    Application.Current?.Dispatcher.Invoke(() => ActivateFirstInstance(args));
+                }
+                catch (IOException)
+                {
+                    // The second instance can exit while connecting; keep the server alive.
+                }
             }
         }
 
@@ -114,20 +134,42 @@ namespace Flow.Launcher.Helper
         /// <param name="args">
         /// Command line arguments for the second instance, passed to the first instance to take appropriate action.
         /// </param>
-        private static async Task SignalFirstInstanceAsync(string channelName)
+        private static Task SignalFirstInstanceAsync(string channelName, string[] args)
         {
-            // Create a client pipe connected to server
-            using NamedPipeClientStream pipeClient = new NamedPipeClientStream(".", channelName, PipeDirection.Out);
+            try
+            {
+                // Create a client pipe connected to server
+                using NamedPipeClientStream pipeClient = new NamedPipeClientStream(".", channelName, PipeDirection.Out);
 
-            // Connect to the available pipe
-            await pipeClient.ConnectAsync(0);
+                // Connect to the available pipe
+                pipeClient.Connect(5000);
+
+                // Send arguments to first instance
+                using var writer = new StreamWriter(pipeClient, new UTF8Encoding(false), 1024, leaveOpen: true)
+                {
+                    AutoFlush = true
+                };
+                var message = string.Join(';', args);
+                writer.WriteLine(message);
+                writer.Flush();
+            }
+            catch (IOException)
+            {
+                // The first instance may have closed between the mutex check and pipe write.
+            }
+            catch (TimeoutException)
+            {
+                // If the server pipe is unavailable, let the second instance exit normally.
+            }
+
+            return Task.CompletedTask;
         }
 
         /// <summary>
         /// Activates the first instance of the application with arguments from a second instance.
         /// </summary>
         /// <param name="args">List of arguments to supply the first instance of the application.</param>
-        private static void ActivateFirstInstance()
+        private static void ActivateFirstInstance(string[] args)
         {
             // Set main window state and process command line args
             if (Application.Current == null)
@@ -135,7 +177,7 @@ namespace Flow.Launcher.Helper
                 return;
             }
 
-            ((TApplication)Application.Current).OnSecondAppStarted();
+            ((TApplication)Application.Current).OnSecondAppStarted(args);
         }
 
         #endregion

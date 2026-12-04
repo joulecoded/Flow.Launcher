@@ -13,10 +13,10 @@ using Flow.Launcher.Core.Plugin;
 using Flow.Launcher.Core.Resource;
 using Flow.Launcher.Helper;
 using Flow.Launcher.Infrastructure;
+using Flow.Launcher.Infrastructure.DialogJump;
 using Flow.Launcher.Infrastructure.Http;
 using Flow.Launcher.Infrastructure.Image;
 using Flow.Launcher.Infrastructure.Logger;
-using Flow.Launcher.Infrastructure.DialogJump;
 using Flow.Launcher.Infrastructure.Storage;
 using Flow.Launcher.Infrastructure.UserSettings;
 using Flow.Launcher.Plugin;
@@ -126,7 +126,7 @@ namespace Flow.Launcher
         #region Main
 
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             // Initialize settings so that we can get language code
             try
@@ -151,7 +151,7 @@ namespace Flow.Launcher
             }
 
             // Start the application as a single instance
-            if (SingleInstance<App>.InitializeAsFirstInstance())
+            if (SingleInstance<App>.InitializeAsFirstInstance(args))
             {
                 using var application = new App();
                 application.InitializeComponent();
@@ -471,9 +471,30 @@ namespace Flow.Launcher
 
         #region ISingleInstanceApp
 
-        public void OnSecondAppStarted()
+        public void OnSecondAppStarted(string[] args)
         {
             API.ShowMainWindow();
+            ParseAndExecuteArgs(args);
+        }
+
+        /// <summary>
+        /// Parse and act on arguments passed from cli.
+        /// </summary>
+        /// <param name="args">Cli args</param>
+        public static void ParseAndExecuteArgs(string[] args)
+        {
+            // Act on arguments passed from second instance
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--query" || args[i] == "-q")
+                {
+                    if (args.Length > i + 1)
+                    {
+                        API.FocusQueryTextBox();
+                        API.ChangeQuery(args[i + 1]);
+                    }
+                }
+            }
         }
 
         #endregion
